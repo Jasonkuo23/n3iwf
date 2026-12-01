@@ -25,6 +25,7 @@ import (
 	"github.com/free5gc/n3iwf/pkg/factory"
 	"github.com/free5gc/util/metrics"
 	"github.com/free5gc/util/metrics/utils"
+	xio "github.com/nycu-ucr/onvmpoller"
 )
 
 var N3IWF *N3iwfApp
@@ -70,8 +71,12 @@ func NewApp(
 		return nil, errors.Wrap(err, "NewApp()")
 	}
 	controlOptions := userplane.ControlOptions{
+		ReuseEAL:    xio.SCTPPacketIOReady(),
 		ControlName: cfg.GetN3iwfUPControlName(),
 		EALArgs:     cfg.GetN3iwfUPEALArgs(),
+	}
+	if cfg.Configuration.N2Transport == "sctp-shm" && !controlOptions.ReuseEAL {
+		return nil, fmt.Errorf("N2 sctp-shm requires the X-IO NF runtime; use scripts/run/run_n3iwf_cp_xio.sh")
 	}
 	if cfg.GetN3iwfUPControlTrace() {
 		controlOptions.Trace = func(messageType uint16, generation uint64, elapsedNanos int64, err error) {

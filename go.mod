@@ -27,6 +27,7 @@ require (
 replace github.com/nycu-ucr/l25gc-n3iwf-up-client => ../n3iwf-up-client
 
 require (
+	github.com/antonfisher/nested-logrus-formatter v1.3.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bytedance/sonic v1.11.6 // indirect
 	github.com/bytedance/sonic/loader v0.1.1 // indirect
@@ -74,3 +75,7 @@ require (
 require github.com/nycu-ucr/l25gc-n2-transport v0.0.0
 
 replace github.com/nycu-ucr/l25gc-n2-transport => ../../lib/n2-transport
+
+require github.com/nycu-ucr/onvmpoller v0.0.0
+
+replace github.com/nycu-ucr/onvmpoller => ../xio
