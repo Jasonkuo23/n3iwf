@@ -13,6 +13,7 @@ import (
 	n3iwf_context "github.com/free5gc/n3iwf/internal/context"
 	"github.com/free5gc/n3iwf/internal/logger"
 	"github.com/free5gc/n3iwf/internal/ngap/message"
+	"github.com/free5gc/n3iwf/internal/ngap/transportcodec"
 	"github.com/free5gc/n3iwf/internal/userplane"
 	"github.com/free5gc/n3iwf/pkg/factory"
 	lib_ngap "github.com/free5gc/ngap"
@@ -149,7 +150,8 @@ func (s *Server) listenAndServe(
 	var err error
 	// Connect the session
 	for i := 0; i < 3; i++ {
-		conn, err = sctp.DialSCTP("sctp", localAddr, remoteAddr)
+		conn, err = sctp.DialSCTPExt("sctp", localAddr, remoteAddr,
+			sctp.InitMsg{NumOstreams: 2, MaxInstreams: 2, MaxAttempts: 4}, nil, nil, sctp.SCTP_DEFAULT_MAXSEG)
 		if err != nil {
 			ngapLog.Errorf("[SCTP] DialSCTP(): %+v", err)
 		} else {
@@ -165,6 +167,20 @@ func (s *Server) listenAndServe(
 			return
 		}
 	}
+
+	// Match the shared-memory usrsctp endpoint and AMF: no Nagle delay in
+	// either N2 implementation used by the transport ablation.
+	if err = conn.SetNoDelay(1); err != nil {
+		_ = conn.Close()
+		errChan <- fmt.Errorf("set SCTP_NODELAY=1: %w", err)
+		return
+	}
+	if value, getErr := conn.GetNoDelay(); getErr != nil || value != 1 {
+		_ = conn.Close()
+		errChan <- fmt.Errorf("verify SCTP_NODELAY=1: value=%d error=%v", value, getErr)
+		return
+	}
+	ngapLog.Infof("N2 kernel SCTP_NODELAY=1 verified")
 
 	// Set default sender SCTP information sinfo_ppid = NGAP_PPID = 60
 	info, err := conn.GetDefaultSentParam()
@@ -202,16 +218,25 @@ func (s *Server) listenAndServe(
 	}
 
 	// Send NG setup request
+	if err := n2.InitTrace(); err != nil {
+		_ = conn.Close()
+		errChan <- err
+		return
+	}
+	logical := n2.NewKernelConn(conn, transportcodec.Classify, func(b []byte, stream uint16) (int, error) {
+		return conn.SCTPWrite(b, &sctp.SndRcvInfo{PPID: lib_ngap.PPID, Stream: stream})
+	})
 	n3iwfCtx := s.Context()
-	message.SendNGSetupRequest(conn, n3iwfCtx)
+	message.SendNGSetupRequest(logical, n3iwfCtx)
 
 	close(errChan)
 
-	s.conn = append(s.conn, conn)
+	s.conn = append(s.conn, logical)
 
 	buf := make([]byte, factory.MAX_BUF_MSG_LEN)
 	for {
 		n, info, _, err := conn.SCTPRead(buf)
+		end := n2.MonotonicNS()
 		if err != nil {
 			ngapLog.Debugf("[SCTP] AMF SCTP address: %s", remoteAddr)
 			if err == io.EOF || err == io.ErrUnexpectedEOF {
@@ -233,12 +258,19 @@ func (s *Server) listenAndServe(
 			ngapLog.Warn("Received SCTP PPID != 60")
 			continue
 		}
+		// This SCTP API exposes PPID as the library's network-order constant,
+		// checked above. The common transport validator uses canonical wire 60.
+		if err := n2.ValidateKernelReceive(transportcodec.Classify, buf[:n], 60, info.Stream, end); err != nil {
+			ngapLog.Errorf("N2 receive validation: %v", err)
+			_ = conn.Close()
+			return
+		}
 
 		forwardData := make([]byte, n)
 		copy(forwardData, buf[:n])
 
 		ngapPkt := ReceiveNGAPPacket{
-			Conn: conn,
+			Conn: logical,
 			Buf:  forwardData[:n],
 		}
 		s.rcvPktCh.Send(ngapPkt)
